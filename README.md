@@ -29,6 +29,12 @@ python tools/import_public_snapshot.py /path/to/sanitized.har --output site
 
 The importer preserves the source filenames and paths where available, adds an `index.html` entrypoint if the saved HTML has another filename, and writes `site/IMPORT-REPORT.json`. This is a snapshot importer, not a way to bypass a website's rate limiting, authentication, copyright, or streaming restrictions.
 
+## December 1, 2026: low-traffic retry
+
+After several hours, we ran another capture using a **single Chromium navigation** with a **12-second initial delay** and an enforced **0.8-second minimum interval between same-origin requests**. The first request immediately received **HTTP 429**, with **no `Retry-After` response header**. Total requests to the source: **1**. Captured original HTML/assets: **0**. The workflow exited successfully and preserved the full status and headers in [`reports/capture-retry.json`](reports/capture-retry.json).
+
+This demonstrates that simply slowing requests did not resolve the problem; the exact cause still needs confirmation from the site owner's Vercel Firewall or application logs. Do not retry repeatedly against this response. The capture workflow has been returned to manual-only execution.
+
 ## Deep original-source reconstruction (new)
 
 For **owner-approved** browser exports or original static-build output, the extended offline assembler can merge multiple inputs, verify file hashes, reconstruct original paths (including Next.js `_next/static` assets), detect duplicate-content conflicts, and report missing CSS/JS/image/font references. It does **not** make requests to AnimeMax or hide its HTTP 429 rate limit.
