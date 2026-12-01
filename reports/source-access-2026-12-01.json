@@ -1,0 +1,24 @@
+{
+  "source": "https://animemax-nu.vercel.app/",
+  "checked_on": "2026-12-01",
+  "latest_attempt": {
+    "workflow": "Capture AnimeMax frontend (one respectful retry)",
+    "run_id": 46663092283,
+    "job_id": 142697634831,
+    "time_utc": "2026-12-01T14:04:12Z",
+    "http_status": 429,
+    "file_count": 0,
+    "bytes": 0,
+    "message": "HTTP 429: source requested rate limiting; stopped without retrying.",
+    "diagnostics": "Browser capture skipped because initial request did not receive HTML. No site/ files exist."
+  },
+  "previous_attempt": {
+    "run_id": 46660834732,
+    "checked_on": "2026-12-01",
+    "http_status": 429
+  },
+  "outcome": "No original frontend resources captured. This is not a functional site clone.",
+  "follow_up": "Site owner can provide source repository, authorized frontend build artifacts, or a logged-out browser-saved ZIP. The offline snapshot importer is tested.",
+  "repo_scope": "Public GitHub repository; review permission before committing proprietary third-party source/media.",
+  "run_url": "https://github.com/kelly-igbokwe-kuti/jordan-test/actions/runs/46663092283"
+}
