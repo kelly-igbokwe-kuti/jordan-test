@@ -4,7 +4,7 @@ Target: https://animemax-nu.vercel.app/
 
 ## Current status: capture blocked by source rate limit
 
-**The original AnimeMax website is not yet copied into this repository.** The existing `.github/workflows/capture.yml` workflow attempted an unauthenticated public frontend fetch on December 1, 2026 and received **HTTP 429 (Too Many Requests)** from the source site. The workflow exited before creating a `site/` snapshot. A separate direct lookup could not retrieve the page either.
+**The original AnimeMax website is not yet copied into this repository.** Two legitimate, unauthenticated GitHub Actions fetches on December 1, 2026 returned **HTTP 429 (Too Many Requests)**, including the follow-up at 14:04 UTC (run [46663092283](https://github.com/kelly-igbokwe-kuti/jordan-test/actions/runs/46663092283)). The second script stopped without retries, and **zero original frontend files** were obtained. A separate direct lookup also failed to retrieve the page. See [`reports/source-access-2026-12-01.json`](reports/source-access-2026-12-01.json).
 
 We have **not** created a lookalike or invented frontend to hide this missing source. This repository contains the capture workflow and an offline importer for original browser-saved files.
 
@@ -40,4 +40,4 @@ The importer preserves the source filenames and paths where available, adds an `
 
 **This GitHub repository is currently public.** Public accessibility of someone else's HTML, CSS, JS, artwork, or video does not grant redistribution rights. Only publish original or explicitly licensed files; keep private-study captures in an access-controlled repository and preserve original ownership notices. Do not run repeated automated retries against a site returning HTTP 429.
 
-The original capture attempt is preserved for diagnosis under `.github/workflows/capture.yml`, but it should not be repeatedly dispatched while rate-limited.
+The capture workflow is preserved under `.github/workflows/capture.yml` but now requires manual dispatch. It does **not** retry a 429 automatically and records diagnostics even when `site/` does not exist. Don't repeatedly dispatch it while the site is rate-limited. If you have the owner's source repository or an exported build, that is the most faithful route.
