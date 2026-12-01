@@ -29,6 +29,28 @@ python tools/import_public_snapshot.py /path/to/sanitized.har --output site
 
 The importer preserves the source filenames and paths where available, adds an `index.html` entrypoint if the saved HTML has another filename, and writes `site/IMPORT-REPORT.json`. This is a snapshot importer, not a way to bypass a website's rate limiting, authentication, copyright, or streaming restrictions.
 
+## Deep original-source reconstruction (new)
+
+For **owner-approved** browser exports or original static-build output, the extended offline assembler can merge multiple inputs, verify file hashes, reconstruct original paths (including Next.js `_next/static` assets), detect duplicate-content conflicts, and report missing CSS/JS/image/font references. It does **not** make requests to AnimeMax or hide its HTTP 429 rate limit.
+
+```bash
+# Repeat --input to combine any number of owner-provided exports:
+python tools/assemble_original.py \
+  --input /path/to/clean-public.har \
+  --input /path/to/browser-complete.zip \
+  --input /path/to/vercel-static-build \
+  --output site --report reports/assembly.json
+
+# Preview the original files that were supplied:
+python -m http.server 8765 --directory site
+```
+
+The Vercel build input can be the contents of `.vercel/output/static`, or an exported static site's `out/` or `dist/`. The importer accepts publicly distributable assets only. It doesn't copy private Next.js server functions, streaming media, account sessions, or credentials. Sanitizing a HAR before importing it is still essential.
+
+The CI workflow `.github/workflows/verify-assembly.yml` tested ZIP + HAR assembly, SHA-preserving byte copying, path protection, a Next.js chunk, a Vercel-style static folder, and the missing-dependency report, without making requests to the target. Result: **passed**.
+
+**Important:** A finished 1:1 reproduction is not possible with no source HTML, assets, or build output. The site owner can grant access to the original repository or provide a static build snapshot and authorize publication in this public repository.
+
 ## Accuracy limitations
 
 - Browser Save Page does **not** necessarily save all dynamically fetched JavaScript chunks, fonts, images, APIs, or client-side routes.
