@@ -1,0 +1,24 @@
+{
+  "source": "https://animemax-nu.vercel.app/",
+  "captured_at_utc": "2026-12-01T15:56:12Z",
+  "attempts": 1,
+  "initial_pause_seconds": 12,
+  "min_request_interval_seconds": 0.8,
+  "max_site_requests": 170,
+  "browser_status": 429,
+  "source_headers": {
+    "cache-control": "private, no-store, max-age=0",
+    "content-type": "text/html; charset=utf-8",
+    "server": "Vercel",
+    "x-vercel-id": "pdx1::1796140588-hftFMldQAs6dyfQI7Z5WuHQertggYPZT-43e60a6b6c06"
+  },
+  "origin_requests": 1,
+  "files": {},
+  "skipped": [],
+  "js_errors": [],
+  "request_failures": [],
+  "scope": "One browser navigation, unauthenticated public frontend assets only. No retries, APIs, sessions, streaming or rate-limit bypass.",
+  "note": "Source denied/rate-limited this single browser navigation. No retries made.",
+  "captured_files": 0,
+  "captured_bytes": 0
+}
