@@ -1,0 +1,69 @@
+name: Verify original source assembler (offline)
+on:
+  push:
+    paths:
+      - 'tools/assemble_original.py'
+      - '.github/workflows/verify-assembly.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Syntax-check deep assembler
+        run: python -m py_compile tools/assemble_original.py
+      - name: Test reconstruction, dependency graph and private path guards
+        run: |
+          python - <<'PY'
+          import json,subprocess,sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from zipfile import ZipFile
+          from base64 import b64encode
+          with TemporaryDirectory() as d:
+              d=Path(d)
+              zipped=d/'owner-browser.zip'
+              with ZipFile(zipped,'w') as z:
+                  z.writestr('saved/index.html','<html><head><link rel="stylesheet" href="/assets/site.css"></head><body><script src="/_next/static/main.js"></script><img src="/images/logo.svg"></body></html>')
+                  z.writestr('saved/assets/site.css',"body { background:url('/images/missing.webp') }")
+                  z.writestr('saved/images/logo.svg','<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+                  z.writestr('saved/.env','TOPSECRET=never')
+                  z.writestr('saved/api/auth/session.json','{"token":"never"}')
+              har={
+                'log':{'entries':[
+                  {'request':{'url':'https://animemax-nu.vercel.app/_next/static/main.js','method':'GET'},
+                   'response':{'status':200,'content':{'text':b64encode(b'console.log("real bytes")').decode(),'encoding':'base64'}}},
+                  {'request':{'url':'https://other-host.invalid/secret.js','method':'GET'},
+                   'response':{'status':200,'content':{'text':'secret'}}},
+                  {'request':{'url':'https://animemax-nu.vercel.app/api/auth/session.json','method':'GET'},
+                   'response':{'status':200,'content':{'text':'secret'}}}
+                ]}
+              }
+              hp=d/'captured.har'
+              hp.write_text(json.dumps(har),encoding='utf-8')
+              out=d/'site';rp=d/'assembly.json'
+              subprocess.run([sys.executable,'tools/assemble_original.py','--input',str(zipped),'--input',str(hp),'--output',str(out),'--report',str(rp)],check=True)
+              r=json.loads(rp.read_text(encoding='utf-8'))
+              assert r['has_index_html']
+              assert r['files_written']==4,(r['files_written'],r['files'])
+              assert 'images/missing.webp' in r['dependencies']['missing'],r['dependencies']
+              assert r['dependencies']['references_found']>=3,r['dependencies']
+              assert not (out/'.env').exists()
+              assert not (out/'api').exists()
+              assert (out/'_next/static/main.js').read_bytes()==b'console.log("real bytes")'
+              assert (out/'index.html').read_bytes().startswith(b'<html>')
+              # Vercel output/static directory conventions.
+              build=d/'build'
+              (build/'_next/static').mkdir(parents=True)
+              (build/'_next/static/chunk.js').write_bytes(b'const ownerBuild=1;')
+              out2=d/'buildsite'
+              subprocess.run([sys.executable,'tools/assemble_original.py','--input',str(build),'--output',str(out2),'--report',str(d/'build-report.json')],check=True)
+              assert (out2/'_next/static/chunk.js').read_bytes()==b'const ownerBuild=1;'
+              print('OFFLINE_FORENSIC_ASSEMBLY_PASS')
+          PY
