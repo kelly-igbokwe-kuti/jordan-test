@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Unauthenticated public frontend capture of the exact AnimeMax deployment.
+"""One-shot browser capture of the public AnimeMax frontend.
 
-No retries, proxy rotation, alternate hosts, anti-bot circumvention, login,
-API harvesting or video/stream capture. HTTP 429 means stop.
+Purposefully low traffic: 12s startup pause, 0.8s between same-origin browser
+requests, bounded request budget, no retries, stop on HTTP 429 or 403.
+Preserves exact public HTML, CSS, JS, fonts and images as received.
+Does not collect API response bodies, account data, media or credentials.
 """
 import asyncio
 import hashlib
@@ -10,17 +12,17 @@ import json
 import re
 import time
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
-from urllib.request import Request, urlopen
 
 from playwright.async_api import async_playwright
 
 SOURCE = "https://animemax-nu.vercel.app/"
 HOST = "animemax-nu.vercel.app"
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 ROOT = Path("site")
 REPORTS = Path("reports")
+STARTUP_DELAY_SECONDS = 12
+MIN_INTERVAL_SECONDS = 0.8
+MAX_SITE_REQUESTS = 170
 MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 100 * 1024 * 1024
 MAX_COUNT = 1250
@@ -32,7 +34,7 @@ BLOCKED_PARTS = {"api", "auth", "login", "logout", "session", "token",
                  "watch", "stream", "play", "video", "payment", "billing"}
 
 
-def target_for(url):
+def target_for(url, resource_type):
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.hostname != HOST:
         return None
@@ -40,169 +42,174 @@ def target_for(url):
     if not path.startswith("/") or "\\" in path or len(path) > 400:
         return None
     parts = path.split("/")[1:]
-    if any(x in (".", "..") or x.lower() in BLOCKED_PARTS or x.startswith(".") for x in parts if x):
+    if any(x in (".", "..") or x.lower() in BLOCKED_PARTS or x.startswith(".")
+           for x in parts if x):
         return None
-    if path == "/":
+    if path == "/" and resource_type == "document":
         return ROOT / "index.html"
     if not re.fullmatch(r"/[A-Za-z0-9_@.+/%=-]*", path):
+        return None
+    if resource_type == "document":
+        # Document-only paths are recorded as HTML, never API responses.
+        if path.endswith("/"):
+            return ROOT / path.lstrip("/") / "index.html"
+        if path.lower().endswith((".html", ".htm")):
+            return ROOT / path.lstrip("/")
         return None
     if Path(path).suffix.lower() not in STATIC_EXT:
         return None
     return ROOT / path.lstrip("/")
 
 
-async def browser_capture(report):
-    results = report["files"]
-    skipped = report["skipped"]
-    total = sum(v["bytes"] for v in results.values())
-    lock = asyncio.Lock()
-    tasks = []
+async def capture():
+    ROOT.mkdir(exist_ok=True)
+    REPORTS.mkdir(exist_ok=True)
+    report = {
+        "source": SOURCE, "captured_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "attempts": 1, "initial_pause_seconds": STARTUP_DELAY_SECONDS,
+        "min_request_interval_seconds": MIN_INTERVAL_SECONDS,
+        "max_site_requests": MAX_SITE_REQUESTS,
+        "browser_status": None, "source_headers": {},
+        "origin_requests": 0, "files": {}, "skipped": [],
+        "js_errors": [], "request_failures": [],
+        "scope": "One browser navigation, unauthenticated public frontend assets only. No retries, APIs, sessions, streaming or rate-limit bypass."
+    }
+    file_lock = asyncio.Lock()
+    request_lock = asyncio.Lock()
+    pending = []
+    last_request_at = 0.0
+    total_bytes = 0
 
-    async def save_response(response):
-        nonlocal total
+    async def throttle_request(route):
+        nonlocal last_request_at
+        req = route.request
+        u = urlsplit(req.url)
+        if u.hostname != HOST:
+            # Browser defaults for third-party resources. Do not copy their responses.
+            await route.continue_()
+            return
+        if req.method != "GET":
+            await route.abort()
+            return
+        if req.resource_type in ("media", "websocket", "eventsource"):
+            await route.abort()
+            return
+        p = unquote(u.path)
+        if any(x.lower() in BLOCKED_PARTS for x in p.split("/") if x):
+            await route.abort()
+            return
+        async with request_lock:
+            if report["origin_requests"] >= MAX_SITE_REQUESTS:
+                await route.abort()
+                return
+            now = time.monotonic()
+            hold = last_request_at + MIN_INTERVAL_SECONDS - now
+            if hold > 0:
+                await asyncio.sleep(hold)
+            last_request_at = time.monotonic()
+            report["origin_requests"] += 1
+            await route.continue_()
+
+    async def capture_response(response):
+        nonlocal total_bytes
         try:
-            request = response.request
-            if request.method != "GET" or response.status != 200:
+            req = response.request
+            if response.status not in (200,) or req.method != "GET":
                 return
-            path = target_for(response.url)
-            if path is None or path == ROOT / "index.html":
+            if req.resource_type not in {"document", "script", "stylesheet", "font", "image", "other"}:
                 return
-            if request.resource_type not in {"script", "stylesheet", "font", "image", "other"}:
-                return
-            if path.exists():
+            destination = target_for(response.url, req.resource_type)
+            if destination is None:
                 return
             length = response.headers.get("content-length")
             if length and int(length) > MAX_FILE:
                 return
-            data = await response.body()
-            if not data or len(data) > MAX_FILE:
+            content = await response.body()
+            if not content or len(content) > MAX_FILE:
                 return
-            # Avoid storing unexpected HTML challenge/error as a JS/CSS image asset.
-            if data[:80].lstrip().lower().startswith((b"<!doctype", b"<html")):
+            if req.resource_type != "document" and content[:100].lstrip().lower().startswith((b"<!doctype", b"<html")):
                 return
-            async with lock:
-                if path.exists() or total + len(data) > MAX_TOTAL or len(results) >= MAX_COUNT:
+            async with file_lock:
+                if destination.exists() or total_bytes + len(content) > MAX_TOTAL or len(report["files"]) >= MAX_COUNT:
                     return
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-                total += len(data)
-                results[str(path)] = {
-                    "bytes": len(data),
-                    "sha256": hashlib.sha256(data).hexdigest(),
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(content)
+                total_bytes += len(content)
+                report["files"][str(destination)] = {
+                    "bytes": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
                     "url_path": urlsplit(response.url).path
                 }
         except Exception as exc:
-            if len(skipped) < 70:
-                skipped.append({"path": urlsplit(response.url).path, "error": str(exc)[:140]})
+            if len(report["skipped"]) < 40:
+                report["skipped"].append({
+                    "path": urlsplit(response.url).path[:160],
+                    "error": f"{type(exc).__name__}: {str(exc)[:120]}"
+                })
 
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+    print("DELIBERATE_PAUSE", STARTUP_DELAY_SECONDS, "seconds before the one source navigation", flush=True)
+    await asyncio.sleep(STARTUP_DELAY_SECONDS)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
         context = await browser.new_context(
-            user_agent=UA, viewport={"width": 1440, "height": 900},
-            locale="en-US", service_workers="block"
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            viewport={"width": 1440, "height": 900}, locale="en-US",
+            service_workers="block"
         )
+        await context.route("**/*", throttle_request)
         page = await context.new_page()
-        page.on("response", lambda r: tasks.append(asyncio.create_task(save_response(r))))
+        page.on("response", lambda r: pending.append(asyncio.create_task(capture_response(r))))
         page.on("pageerror", lambda e: report["js_errors"].append(str(e)[:250]) if len(report["js_errors"]) < 20 else None)
         page.on("requestfailed", lambda r: report["request_failures"].append({
-            "path": urlsplit(r.url).path[:160],
+            "path": urlsplit(r.url).path[:140],
             "failure": r.failure[:100] if r.failure else "failed"
-        }) if len(report["request_failures"]) < 30 else None)
+        }) if len(report["request_failures"]) < 40 else None)
         try:
-            response = await page.goto(SOURCE, wait_until="domcontentloaded", timeout=35000)
+            response = await page.goto(SOURCE, wait_until="domcontentloaded", timeout=55000)
             report["browser_status"] = response.status if response else None
+            if response:
+                report["source_headers"] = {
+                    k:v for k,v in response.headers.items()
+                    if k.lower() in {"server","content-type","x-vercel-id","retry-after","cache-control"}
+                }
             if report["browser_status"] in (403, 429):
-                report["note"] = "Source denied browser request; stopped without retries."
-                return
-            if report["browser_status"] != 200:
-                report["note"] = "Browser did not receive normal HTTP 200 page."
-                return
-            await page.wait_for_timeout(6500)
-            report["page"] = await page.evaluate("""() => ({
-              title:document.title,
-              path:location.pathname,
-              text:(document.body?.innerText||"").slice(0,800),
-              scripts:document.querySelectorAll('script[src]').length,
-              stylesheets:document.querySelectorAll('link[rel=stylesheet]').length,
-              imageCount:document.images.length,
-              bodyElements:document.body?.querySelectorAll('*').length||0
-            })""")
-            await page.screenshot(path=str(REPORTS / "source-preview.png"), timeout=18000)
+                report["note"] = "Source denied/rate-limited this single browser navigation. No retries made."
+            elif report["browser_status"] != 200:
+                report["note"] = "Source did not respond with normal HTTP 200."
+            else:
+                await page.wait_for_timeout(13000)
+                report["page"] = await page.evaluate("""() => ({
+                  title:document.title,
+                  path:location.pathname,
+                  text:(document.body?.innerText||"").slice(0,800),
+                  scripts:document.querySelectorAll('script[src]').length,
+                  stylesheets:document.querySelectorAll('link[rel=stylesheet]').length,
+                  images:document.images.length,
+                  elements:document.body?.querySelectorAll('*').length||0
+                })""")
+                await page.screenshot(path=str(REPORTS / "source-preview.png"), timeout=18000)
         except Exception as exc:
             report["browser_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
         finally:
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             await context.close()
             await browser.close()
 
-
-def initial_get(report):
-    req = Request(SOURCE, headers={"User-Agent": UA, "Accept": "text/html"})
-    try:
-        with urlopen(req, timeout=30) as response:
-            report["initial_status"] = response.status
-            report["source_headers"] = {
-                k: v for k, v in response.headers.items()
-                if k.lower() in ("server", "content-type", "x-vercel-id", "retry-after", "cache-control")
-            }
-            if response.status != 200:
-                report["note"] = "Non-200 source response; no retries."
-                return False
-            content = response.read(8 * 1024 * 1024 + 1)
-            if not content or len(content) > 8 * 1024 * 1024:
-                report["note"] = "Response exceeds HTML capture size limit."
-                return False
-            if not content.lstrip().lower().startswith((b"<!doctype", b"<html")):
-                report["note"] = "Response was not recognizable HTML."
-                return False
-            ROOT.mkdir(parents=True, exist_ok=True)
-            dest = ROOT / "index.html"
-            dest.write_bytes(content)
-            report["files"][str(dest)] = {
-                "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest(),
-                "url_path": "/"
-            }
-            return True
-    except HTTPError as exc:
-        report["initial_status"] = exc.code
-        report["source_headers"] = {
-            k: v for k, v in exc.headers.items()
-            if k.lower() in ("server", "content-type", "x-vercel-id", "retry-after")
-        }
-        report["note"] = (
-            "HTTP 429: source requested rate limiting; stopped without retrying."
-            if exc.code == 429 else
-            f"HTTP {exc.code}: not accessible, no retries."
-        )
-        return False
-    except (URLError, TimeoutError) as exc:
-        report["note"] = f"Connection failure: {str(exc)[:250]}"
-        return False
-
-
-async def main():
-    REPORTS.mkdir(exist_ok=True)
-    report = {
-        "source": SOURCE, "captured_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "initial_status": None, "browser_status": None, "files": {}, "skipped": [],
-        "js_errors": [], "request_failures": [],
-        "scope": "Public unauthenticated frontend only; original files unchanged; no APIs, credentials or streams"
-    }
-    if initial_get(report):
-        await browser_capture(report)
     report["captured_files"] = len(report["files"])
-    report["captured_bytes"] = sum(x["bytes"] for x in report["files"].values())
-    (REPORTS / "capture-retry.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    report["captured_bytes"] = total_bytes
+    (REPORTS / "capture-retry.json").write_text(json.dumps(report,indent=2,ensure_ascii=False))
     print("CAPTURE_RESULT", json.dumps({
-        "initial_status": report["initial_status"],
         "browser_status": report["browser_status"],
+        "site_requests": report["origin_requests"],
         "captured_files": report["captured_files"],
         "captured_bytes": report["captured_bytes"],
+        "source_headers": report["source_headers"],
         "page": report.get("page"),
-        "note": report.get("note")
-    }), flush=True)
+        "note": report.get("note"),
+        "browser_error": report.get("browser_error")
+    },ensure_ascii=False),flush=True)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(capture())
