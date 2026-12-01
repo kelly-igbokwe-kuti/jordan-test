@@ -1,0 +1,52 @@
+name: Test offline AnimeMax snapshot importer
+on:
+  push:
+    paths:
+      - 'tools/import_public_snapshot.py'
+      - '.github/workflows/verify-import.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Syntax and offline ZIP/HAR smoke tests
+        run: |
+          python -m py_compile tools/import_public_snapshot.py
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          from tempfile import TemporaryDirectory
+          import subprocess,json,sys
+          with TemporaryDirectory() as work:
+              folder=Path(work)
+              z=folder/'saved-page.zip'
+              with ZipFile(z,'w') as archive:
+                  archive.writestr('saved/anime.html','<html><title>Fixture only</title></html>')
+                  archive.writestr('saved/anime_files/style.css','body{background:#000}')
+                  archive.writestr('saved/api/auth/session.json','{"secret":"never commit"}')
+              subprocess.run([sys.executable,'tools/import_public_snapshot.py',str(z),'--output',str(folder/'zipsite')],check=True)
+              assert (folder/'zipsite/index.html').exists()
+              assert (folder/'zipsite/anime_files/style.css').exists()
+              assert not (folder/'zipsite/api/auth/session.json').exists()
+              har={'log':{'entries':[
+                  {'request':{'url':'https://animemax-nu.vercel.app/','method':'GET'},
+                   'response':{'status':200,'content':{'text':'<html>Fixture</html>'}}},
+                  {'request':{'url':'https://animemax-nu.vercel.app/_next/static/chunk.js','method':'GET'},
+                   'response':{'status':200,'content':{'text':'console.log("fixture")'}}},
+                  {'request':{'url':'https://animemax-nu.vercel.app/api/auth/session','method':'GET'},
+                   'response':{'status':200,'content':{'text':'SECRET'}}},
+              ]}}
+              hp=folder/'public.har';hp.write_text(json.dumps(har),encoding='utf-8')
+              subprocess.run([sys.executable,'tools/import_public_snapshot.py',str(hp),'--output',str(folder/'harsite')],check=True)
+              assert (folder/'harsite/index.html').read_text()=='<html>Fixture</html>'
+              assert (folder/'harsite/_next/static/chunk.js').exists()
+              assert not (folder/'harsite/api').exists()
+              print('OFFLINE_IMPORT_TEST_PASS')
+          PY
