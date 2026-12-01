@@ -1,14 +1,10 @@
 name: Capture AnimeMax frontend (paced, one navigation)
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/capture.yml'
 permissions:
   contents: write
 jobs:
   capture:
-    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Run paced AnimeMax capture once'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
