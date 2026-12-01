@@ -1,0 +1,37 @@
+name: Capture AnimeMax frontend
+on:
+  push:
+    paths:
+      - '.github/workflows/capture.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download public frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          curl --fail --location --max-time 30 --retry 1 --silent --show-error https://animemax-nu.vercel.app/ -o /tmp/animemax-index.html
+          # Capture public page requisites and linked same-origin pages.
+          # No credentials, protected resources, or video/audio downloads.
+          wget --recursive --level=2 --page-requisites --no-parent --no-host-directories --adjust-extension --directory-prefix=site --timeout=20 --tries=1 --quota=100m --reject='*.mp4,*.m3u8,*.ts,*.m4s,*.webm,*.mp3,*.aac,*.mov' --reject-regex='(/api/|[?]|/watch/|/stream/)' https://animemax-nu.vercel.app/ || true
+          cp /tmp/animemax-index.html site/index.html
+          test -s site/index.html
+          printf 'Source: https://animemax-nu.vercel.app/\nPublic frontend snapshot; backend and streaming media are not included. Original rights and notices remain with their owners.\n' > site/CAPTURE.txt
+          find site -type f | sort
+      - name: Commit snapshot
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site
+          if ! git diff --cached --quiet; then
+            git commit -m "Capture public AnimeMax frontend"
+            git push
+          fi
