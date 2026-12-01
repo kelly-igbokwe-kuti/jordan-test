@@ -1,8 +1,5 @@
 name: Capture AnimeMax frontend (one respectful retry)
 on:
-  push:
-    paths:
-      - '.github/workflows/capture.yml'
   workflow_dispatch:
 permissions:
   contents: write
@@ -66,7 +63,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add site reports
+          git add reports
+          if [ -d site ]; then git add site; fi
           if git diff --cached --quiet; then
             echo "Nothing new to commit"
             exit 0
